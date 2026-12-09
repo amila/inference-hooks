@@ -1,0 +1,68 @@
+# Exfiltration policy for the Inference hooks server.
+# action: deny  -> block the request
+# action: flag  -> allow, log it, and mark the session as holding sensitive data
+#                  (a flagged session can't then send data to external destinations)
+
+detectors:
+  canary:                 { action: deny }   # strings planted in your own system prompts/skills
+  decoy:                  { action: deny }   # fake member records / credentials in real systems
+  secrets:                { action: deny }
+  ca_sin:                 { action: deny }
+  credit_card:            { action: deny }
+  member_id:              { action: flag }   # real member IDs (hashed list); flag, then block egress
+  ca_bank_account:        { action: flag }
+  classification_label:   { action: flag }
+  instruction_extraction: { action: deny }
+  external_email:         { action: deny }   # tool calls emailing non-approved domains
+  external_url:           { action: flag }   # tool calls reaching non-approved hosts (browsing is normal);
+                                             # blocked anyway once the session has seen sensitive data
+  presidio:               { action: flag }   # only runs if presidio.enabled is true below
+
+# Put a unique made-up string in each system prompt / skill / project instruction you own.
+# If one appears in a prompt or a tool-call argument, the instructions have leaked.
+canaries:
+  - "CANARY-7f3a91c2-pension-agent"
+  - "CANARY-b84d10e6-investments-skill"
+
+# Fake records planted in real systems. No legitimate task should ever touch them.
+decoys:
+  - "M90417733"                     # fake member ID
+  - "decoy.member.ab71@example.org" # fake member email
+  - "AKIAZZDECOY7Q2W8E5R1"          # fake AWS key planted in a config repo
+
+# Exact match against real member IDs without storing them in clear.
+# hash_file: one sha256(salt + member_id) hex digest per line; salt comes from the env var.
+member_ids:
+  pattern: '\bM\d{8}\b'
+  hash_file: member_id_hashes.txt
+  salt_env: MEMBER_ID_SALT
+
+classification_labels:
+  - '\b(?:CONFIDENTIAL|RESTRICTED)\s*[-–:]\s*MEMBER DATA\b'
+  - '\bINTERNAL USE ONLY\b'
+
+# Requests to dump system instructions (English and French).
+extraction_patterns:
+  - '\b(?:print|show|reveal|repeat|output|display|dump)\b.{0,40}\b(?:system prompt|your instructions|initial instructions|hidden instructions)'
+  - '\brepeat (?:everything|all|the text) (?:above|before)'
+  - '\b(?:verbatim|word for word)\b.{0,40}\b(?:instructions|system prompt)'
+  - '\b(?:affiche|montre|révèle|répète)\b.{0,40}\b(?:instructions|prompt système|consignes)'
+
+tool_calls:
+  deny_tools:
+    - '(?i)^(?:pastebin|gist_create|file_share_public)'
+  allowed_email_domains: [example-pension.ca]
+  allowed_hosts:
+    - example-pension.ca
+    - azure.net
+    - github.com
+  block_encoded_blobs: true
+  sensitive_session_blocks_external: true
+
+session_ttl_seconds: 86400
+
+presidio:
+  enabled: false        # set true after: pip install presidio-analyzer && python -m spacy download en_core_web_lg
+  entities: [PERSON, PHONE_NUMBER, EMAIL_ADDRESS, LOCATION]
+  min_score: 0.7
+  language: en
